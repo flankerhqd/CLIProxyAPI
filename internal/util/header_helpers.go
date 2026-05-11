@@ -55,6 +55,9 @@ func applyCustomHeaders(r *http.Request, headers map[string]string) {
 		if http.CanonicalHeaderKey(k) == "Host" {
 			r.Host = v
 		}
-		r.Header.Set(k, v)
+		// Use raw map assignment to preserve the original header name case.
+		// r.Header.Set() canonicalizes names (e.g. "ptKey" → "Ptkey") which
+		// breaks case-sensitive upstream APIs like JoyCode.
+		r.Header[k] = []string{v}
 	}
 }
