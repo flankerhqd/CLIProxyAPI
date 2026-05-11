@@ -459,6 +459,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 				if detail, ok := helps.ParseClaudeStreamUsage(line); ok {
 					reporter.Publish(ctx, detail)
 				}
+				line = normalizeUpstreamSSELine(line)
 				line = restoreClaudeOAuthToolNamesFromStreamLine(line, claudeToolPrefix, auth.ToolPrefixDisabled(), oauthToolNamesReverseMap)
 				// Forward the line as-is to preserve SSE format
 				cloned := make([]byte, len(line)+1)
@@ -491,6 +492,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			if detail, ok := helps.ParseClaudeStreamUsage(line); ok {
 				reporter.Publish(ctx, detail)
 			}
+			line = normalizeUpstreamSSELine(line)
 			line = restoreClaudeOAuthToolNamesFromStreamLine(line, claudeToolPrefix, auth.ToolPrefixDisabled(), oauthToolNamesReverseMap)
 			chunks := sdktranslator.TranslateStream(
 				ctx,
@@ -531,11 +533,12 @@ func validateClaudeStreamingResponse(data []byte) error {
 	hasMessageDelta := false
 
 	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 || !bytes.HasPrefix(line, []byte("data:")) {
+		line := normalizeUpstreamSSELine(scanner.Bytes())
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 || !bytes.HasPrefix(trimmed, []byte("data:")) {
 			continue
 		}
-		payload := bytes.TrimSpace(line[len("data:"):])
+		payload := bytes.TrimSpace(trimmed[len("data:"):])
 		if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
 			continue
 		}
@@ -1078,6 +1081,34 @@ func restoreClaudeOAuthToolNamesFromStreamLine(line []byte, prefix string, prefi
 		line = stripClaudeToolPrefixFromStreamLine(line, prefix)
 	}
 	return reverseRemapOAuthToolNamesFromStreamLine(line, reverseMap)
+}
+
+// normalizeUpstreamSSELine fixes malformed SSE lines from upstream proxies that
+// wrap every line with "data: " prefix. Some upstream APIs (e.g. JoyCode) return:
+//
+//	data: event: message_start   →  event: message_start
+//	data: data: {"type":...}     →  data: {"type":...}
+//	data: \n                     →  \n  (blank SSE separator)
+//
+// This is a no-op for correctly formatted SSE lines.
+func normalizeUpstreamSSELine(line []byte) []byte {
+	// Fast path for common malformed patterns to avoid trimming/allocations
+	if bytes.HasPrefix(line, []byte("data: data: ")) || bytes.HasPrefix(line, []byte("data: event: ")) {
+		return line[len("data: "):]
+	}
+
+	trimmed := bytes.TrimSpace(line)
+	if !bytes.HasPrefix(trimmed, []byte("data: ")) {
+		return line
+	}
+	rest := trimmed[len("data: "):]
+	if len(rest) == 0 {
+		return []byte{}
+	}
+	if bytes.HasPrefix(rest, []byte("event: ")) || bytes.HasPrefix(rest, []byte("data: ")) {
+		return rest
+	}
+	return line
 }
 
 // remapOAuthToolNames renames third-party tool names to Claude Code equivalents
